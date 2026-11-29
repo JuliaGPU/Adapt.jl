@@ -21,9 +21,16 @@ _adapt_tuple_structure(to, xs::Tuple{}) = ()
 _adapt_tuple_structure(to, xs::Tuple{<:Any}) = (adapt(to, first(xs)), )
 
 # Unrolling costs compile time (about 0.5s for 1000 elements), so it is bounded. The bound
-# is a compilation budget, not a size limit.
-_adapt_long_tuple(to, xs::Tuple) =
-  length(xs) ≤ 1024 ? ntuple(i -> adapt(to, xs[i]), Val(length(xs))) : map(adapt(to), xs)
+# is a compilation budget, not a size limit. The indices are literals, so every element's
+# type is known directly: indexing from a closure (as `ntuple` does) relies on constant
+# propagation, and when that doesn't happen inference sees all element types at once, which
+# can take minutes to compile and loses the result type (#131).
+@generated function _adapt_long_tuple(to, xs::Tuple)
+  N = fieldcount(xs)
+  N ≤ 1024 || return :(map(adapt(to), xs))
+  entries = [:(adapt(to, getfield(xs, $i))) for i in 1:N]
+  return :(($(entries...),))
+end
 
 # Homogeneous tuples (e.g. kernel arguments) are adapted in a loop instead, which is
 # inferable without unrolling as long as the elements adapt to a single isbits type.
