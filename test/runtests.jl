@@ -96,6 +96,20 @@ Adapt.adapt_storage(to::CountingAdaptor, xs::Array) = (to.count[] += 1; copy(xs)
 Adapt.adapt_storage(to::CountingAdaptor, x::Int) = (to.count[] += 1; x == 39 ? Float64(x) : x)
 struct TupleAdaptor end
 Adapt.adapt_structure(::TupleAdaptor, xs::Tuple) = length(xs)
+# wrappers that rebuild themselves from their type parameters, with nested metadata (#131)
+struct Located{L, ID, D, M}
+    data::D
+    meta::M
+end
+Located{L, ID}(data, meta) where {L, ID} = Located{L, ID, typeof(data), typeof(meta)}(data, meta)
+Adapt.adapt_structure(to, x::Located{L}) where {L} = Located{L, nothing}(adapt(to, x.data), nothing)
+struct Nested{A, B, C}
+    a::A
+    b::B
+    c::C
+end
+nested_meta(depth) = depth == 0 ? (1.0, 2.0f0, 3) :
+    Nested(nested_meta(depth - 1), (x = depth, y = [1.0]), nested_meta(depth - 1))
 
 @testset "long tuples" begin
 
@@ -105,6 +119,9 @@ end
 for n in (32, 1024)
     @test_adapt ToFloat() ntuple(i -> isodd(i) ? i : Int32(i), n) ntuple(i -> isodd(i) ? Float64(i) : Int32(i), n)
 end
+# beyond the unrolling bound, heterogeneous tuples are mapped (which is not inferable)
+@test adapt(ToFloat(), ntuple(i -> isodd(i) ? i : Int32(i), 1025)) ===
+    ntuple(i -> isodd(i) ? Float64(i) : Int32(i), 1025)
 
 nt = NamedTuple{ntuple(i -> Symbol(:a, i), 50)}(ntuple(identity, 50))
 @test_adapt ToFloat() nt NamedTuple{keys(nt)}(ntuple(Float64, 50))
@@ -125,6 +142,14 @@ to = CountingAdaptor(Ref(0))
 
 # adaptors can still define their own rule for tuples
 @test adapt(TupleAdaptor(), ntuple(identity, 40)) == 40
+
+# large, distinct element types are inferred concretely
+locations = (Nothing, Float32, Float64)
+nt = NamedTuple{ntuple(i -> Symbol(:a, i), 25)}(
+    ntuple(i -> Located{locations[mod1(i, 3)], i}(i, nested_meta(4)), 25))
+nt_adapted = @inferred(adapt(ToFloat(), nt))
+@test nt_adapted == NamedTuple{keys(nt)}(
+    ntuple(i -> Located{locations[mod1(i, 3)], nothing}(Float64(i), nothing), 25))
 
 end
 
